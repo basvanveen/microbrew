@@ -5,6 +5,10 @@ import bluetooth
 from struct import unpack
 import ssd1306
 import font
+from timeutils import unix_time
+
+import onewire
+import ds18x20
 
 validTemperatureModes = ['target', 'manual']
 validThermalStates = ["HEATING","COOLING","OFF"]
@@ -15,50 +19,61 @@ class MicroBrewery:
 
     def __init__(self, name, debugmode):
         self.debugmode = debugmode
-        self.currentTemperature = 0.0 # default
+        self.bootstrap = True
+        self.currentTemperature = -1 # default
         self.batteryPercentage = None
         self.xAxis = 0
         self.yAxis = 0
         self.zAxis = 0
         self.rssi = None
         self.currentGravity = None
-        print(f"Instantiating MicroBrewery: {name}")
+        self.externalTemperature = None
+        print(f"[{unix_time()}] Instantiating MicroBrewery: {name}")
         with open('settings/profile.json', 'r') as f:
             self.controlProfile = json.load(f)
-            print(json.dumps(self.controlProfile))
+            print(f"[{unix_time()}] {json.dumps(self.controlProfile)}")
+        self.ble = bluetooth.BLE()
+        print(f"[{unix_time()}] enabling bluetooth")
+        print(f"[{unix_time()}] bluetooth active: {self.ble.active(True)}")
+        self.doBluetoothScan()
         if not self.debugmode:
-            self.ble = bluetooth.BLE()
-            print("enabling bluetooth")
-            print(self.ble.active(True))
-            self.doBluetoothScan()
-        self.displayWidth = 128
-        self.displayHeight = 64
-        self.display = ssd1306.SSD1306_I2C(self.displayWidth, self.displayHeight, machine.SoftI2C(scl=machine.Pin(7), sda=machine.Pin(6)) )
+            self.displayWidth = 128
+            self.displayHeight = 64
+            self.display = ssd1306.SSD1306_I2C(self.displayWidth, self.displayHeight, machine.SoftI2C(scl=machine.Pin(self.controlProfile['sclPin']), sda=machine.Pin(self.controlProfile['sdaPin'])) )
+            self.ds = ds18x20.DS18X20(onewire.OneWire(machine.Pin(self.controlProfile['dsPin'])))
+            self.ds_sensor = self.ds.scan()
+            print(f"[{unix_time()}] Found DS sensor: {self.ds_sensor[0]}")
+        # Initialize control pins to avoid stuck thermal states on boot
+        print(f"[{unix_time()}] Resetting control pins to safe state")
+        machine.Pin(self.controlProfile['heatingPin'], machine.Pin.OUT).value(1)
+        machine.Pin(self.controlProfile['coolingPin'], machine.Pin.OUT).value(1)
+
+    def update_buttons(self):
+        """ Update button states and return a dict with the current state of each button """
+        button_states = {}
+        for button_name, pin_number in self.controlProfile['buttons'].items():
+            pin = machine.Pin(pin_number, machine.Pin.IN, machine.Pin.PULL_UP)
+            button_states[button_name] = not pin.value()  # Assuming active low buttons
+        return button_states
 
     def update_display(self):
         self.display.fill(0)
         if self.controlProfile['thermalState'] is not "COOLING":
           font.Font(self.display).text(f"{self.currentTemperature:.2f}C   {self.controlProfile['thermalState']}", 0, 0, 16)
-          #self.display.text(f"         {self.controlProfile['thermalState']}", 0, 6)
-          #self.display.text("{:.2f}    {}".format(self.currentTemperature,self.controlProfile['thermalState']), 0, 6)
         else:
           font.Font(self.display).text(f"{self.currentTemperature:.2f}   ", 0, 0, 16)
-          #self.display.text("{:.2f}   ".format(self.currentTemperature), 0, 6)
         if self.controlProfile['thermalState'] is "COOLING":
-          #self.display.text(f"         {self.controlProfile['thermalState']}", 0, 16)
           font.Font(self.display).text(f"         {self.controlProfile['thermalState']}", 0, 16)
 
-        #self.display.text(f"STATE  : {self.controlProfile['thermalState']}", 0, 16)
         self.display.text(f"GRAVITY: {self.currentGravity}", 0, 32)
         self.display.text(f"BATTERY: {self.batteryPercentage}", 0, 40)
         self.display.text(f"TARGET : {self.controlProfile['targetTemperature']}C", 0, 48)
         self.display.text(f"SIGNAL : {self.rssi}",0, 56)
-        # self.display.text(f"ADDRESS: {self.ipaddr}", 0, 56)           
         self.display.show()
         return "updated"
 
     def update_temperature(self):
-        if self.currentTemperature is None:
+        if self.currentTemperature == -1:
              return "None received"
         if self.currentTemperature < self.controlProfile['targetTemperature'] - self.controlProfile['hysteresis']:
             self.controlProfile['thermalState'] = "HEATING"
@@ -75,6 +90,12 @@ class MicroBrewery:
 
         return self.controlProfile['thermalState']
 
+    def poll_external_temperature(self):
+        self.ds.convert_temp()
+        # Possibly add sleep here but already happens outside loop
+        self.externalTemperature = self.ds.read_temp(self.ds_sensor[0])
+        return self.externalTemperature
+
     def doBluetoothScan(self):
           """ Point to handler and start
               bluetooth GAP scan loop
@@ -85,8 +106,19 @@ class MicroBrewery:
     def getControlProfile(self):
         return self.controlProfile
 
+    def save_control_profile(self):
+        """Persist the current control profile back to settings/profile.json"""
+        try:
+            with open('settings/profile.json', 'w') as f:
+                json.dump(self.controlProfile, f)
+            print(f"[{unix_time()}] Control profile saved successfully")
+            return True
+        except Exception as e:
+            print(f"[{unix_time()}] Error saving control profile: {e}")
+            return False
+
     def getTemperature(self):
-        if self.debugmode:
+        if self.debugmode and (self.currentTemperature == -1):
               return 123456 # running in debug just output a value 
         return self.currentTemperature
     
@@ -115,7 +147,7 @@ class MicroBrewery:
                 self.rssi                  = rssi
             except ValueError as e:
                 # Quick "fix", we sometimes get "buffer too small" we can ignore this
-                print(f"Error unpacking data: {e}")
+                print(f"[{unix_time()}] Error unpacking data: {e}")
 
     def getTime(self):
         return f"{(time.localtime()[3]+self.offset)%24:02d}:{time.localtime()[4]:02d}"
@@ -123,7 +155,8 @@ class MicroBrewery:
     def getMetrics(self):
           metrics = self.controlProfile.copy()
           metrics['currentTemperature']      = self.currentTemperature
-          metrics['batteryPercentage']      = self.batteryPercentage
+          metrics['batteryPercentage']       = self.batteryPercentage
+          metrics['externalTemperature']     = self.externalTemperature  
           metrics['xAxis']      = self.xAxis
           metrics['yAxis']      = self.yAxis
           metrics['zAxis']      = self.zAxis
@@ -168,7 +201,7 @@ class MicroBrewery:
             schema validation or using enum or even
             case switch in micropython atm...
         """
-        print(f"name: {name} value: {value}")
+        print(f"[{unix_time()}] name: {name} value: {value}")
         if   name   == 'temperatureMode':
                 if value in validTemperatureModes:
                     self.controlProfile['temperatureMode'] = value
@@ -182,9 +215,22 @@ class MicroBrewery:
         elif name   == 'hysteresis':
                 self.controlProfile['hysteresis'] = float(value)
         elif name   == 'targetTemperature':
-                self.controlProfile['targetTemperature'] = float(value)
+                target_temp = float(value)
+                # Ensure target temperature stays within min/max bounds
+                if target_temp > self.controlProfile['maxTemperature']:
+                    target_temp = self.controlProfile['maxTemperature']
+                elif target_temp < self.controlProfile['minTemperature']:
+                    target_temp = self.controlProfile['minTemperature']
+                self.controlProfile['targetTemperature'] = target_temp
         elif name   == 'temperatureSensor':
                 self.controlProfile['temperatureSensor'] = value
+        elif name == 'maxTemperature':
+                self.controlProfile['maxTemperature'] = float(value)
+        elif name == 'minTemperature':
+                self.controlProfile['minTemperature'] = float(value)
         else:
             return f"{{'message': '{name} unknown parameter'"
+        
+        # Persist changes to file
+        self.save_control_profile()
         return self.controlProfile

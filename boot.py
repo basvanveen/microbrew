@@ -19,4 +19,5 @@ sta_if.connect(wirelesscredentials['SSID'],
                wirelesscredentials['PASSWORD']) # Connect to an AP
 sta_if.isconnected()                      # Check for successful connection
 time.sleep(2)
-ntptime.settime()
+if(sta_if.isconnected()):
+      ntptime.settime()
