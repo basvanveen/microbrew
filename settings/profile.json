@@ -3,8 +3,18 @@
     "temperatureUnit": "celsius",
     "temperatureSensor": "raptpill",
     "thermalState": "OFF",
+    "maxTemperature": 24,
+    "minTemperature": 3,
     "targetTemperature": 20,
+    "temperatureOffset": 1.1,
     "coolingPin": 3,
+    "sclPin": 7,
+    "dsPin": 0,
+    "sdaPin": 6,
+    "buttons": {
+        "up": 4,
+        "down": 1
+    },
     "heatingPin": 2,
     "hysteresis": 0.5
 }
