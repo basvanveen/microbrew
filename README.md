@@ -28,11 +28,13 @@ Third Party libraries like [microdot](https://github.com/miguelgrinberg/microdot
 - Control heating
 - Control cooling
 - Read current gravity realtime from Rapt using BLE
+- Read external temperature using a DS18B20/OneWire sensor
 - Specify target temperature
 - Simple hysteresis control
 - Configuration through API
 - Read Metrics through API (grafana/prometheus)
 - Bluetooth metrics exposing (gravity,temperature,battery-level and rssi)
+- Read keg pressure through an ADC pressure sensor
 - Debug mode capability / run without actual sensor input
 
 -- <s>TODO</s> DONE Q4 '25  -- 
@@ -64,9 +66,20 @@ Change `profile.json` inside the `settings` directory, and specify the needed va
     "temperatureUnit": "celsius",
     "temperatureSensor": "raptpill",
     "thermalState": "OFF",
+    "maxTemperature": 24,
+    "minTemperature": 3,
     "targetTemperature": 20,
+    "temperatureOffset": 1.1,
     "coolingPin": 3,
+    "sclPin": 7,
+    "dsPin": 0,
+    "sdaPin": 6,
     "heatingPin": 2,
+    "pressurePin": 5,
+    "buttons": {
+        "up": 4,
+        "down": 1
+    },
     "hysteresis": 0.5
 }
 ```
@@ -79,10 +92,28 @@ temperatureUnit : can be either `celsius` or `fahrenheit`
 temperatureSensor : is now pinned to the `raptpill` sensor but in theory any temp sensor can be used *WIP*
 thermalState : can be either `ON` or `OFF`, default heating state adhered when using `manual` Mode
 targetTemperature: fermentation temperature float(), uses `temperatureUnit`
+maxTemperature : maximum allowed target temperature when using the API or hardware buttons
+minTemperature : minimum allowed target temperature when using the API or hardware buttons
+temperatureOffset : calibration offset used for temperature readings where applicable
 coolingPin : specific PIN.OUT on controller-relay to power on chambre/fridge
 heatingPin : specific PIN.OUT on controller-relay to power on heating inside chambre/fridge
+sclPin : I2C SCL pin for the SSD1306 OLED display
+sdaPin : I2C SDA pin for the SSD1306 OLED display
+dsPin : OneWire pin for the external DS18B20 temperature sensor
+pressurePin : specific ADC input pin used to read keg pressure, currently GPIO 5 in my setup
+buttons : GPIO pins for hardware buttons used to increase/decrease the target temperature
 hysteresis : Allowed deviation during cooling/warming, to avoid continual state changes.
 ```
+
+The external temperature sensor uses a DS18B20 connected through OneWire on `dsPin`. It is polled in the external thermal loop and exposed as `externalTemperature` in the metrics output.
+
+The pressure sensor is read from `pressurePin` using the ADC and converted to PSI with the current calibration formula:
+
+```python
+psi = ((68 * volts) - 11.55) * 2
+```
+
+The OLED status screen displays `PRESSURE` instead of `SIGNAL` on the bottom line so the pressure value fits on the display.
 
 ## API
 
@@ -109,14 +140,27 @@ example output:
   "yAxis": -239.625,
   "ReceivedSignalStrength": -59,
   "coolingPin": 3,
+  "sclPin": 7,
+  "dsPin": 0,
+  "sdaPin": 6,
   "zAxis": 1024.5,
   "targetTemperature": 20,
+  "maxTemperature": 24,
+  "minTemperature": 3,
+  "temperatureOffset": 1.1,
   "temperatureUnit": "celsius",
   "batteryPercentage": 77.69922,
   "currentTemperature": 18.06094,
+  "externalTemperature": 19.2,
   "thermalState": "HEATING",
   "xAxis": 67.75,
   "temperatureSensor": "raptpill",
+  "pressurePin": 5,
+  "pressure": 30.0,
+  "buttons": {
+    "up": 4,
+    "down": 1
+  },
   "hysteresis": 0.5,
   "temperatureMode": "target"
 }
@@ -130,8 +174,7 @@ example output:
 <p align="center">
   <img src="images/sketchup_oled_design.jpg" width="350" title="sketchup mini oled frame design">
   <img src="images/raptdebug.jpg" width="350" title="pill debug in water">
-  </p>
-</p>
 <p align="center">
-  <img src="images/grafanadash.png" width="350" title="grafana dash">  
+  <img src="images/kegpressuresensor.jpg" width="350" title="keg pressure sensor setup">
+  <img src="images/grafanadash.png" width="350" height="467" title="grafana dash">  
 </p>

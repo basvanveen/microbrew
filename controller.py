@@ -102,7 +102,7 @@ class MicroBrewery:
         adc.atten(machine.ADC.ATTN_11DB)
         micro_volts = adc.read_uv()
         volts = micro_volts / 1000000
-        self.psi = ((66 * volts) - 11.55) * 2
+        self.psi = ((68 * volts) - 11.55) * 2
         return self.psi
 
     def doBluetoothScan(self):
