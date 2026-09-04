@@ -117,14 +117,20 @@ The OLED status screen displays `PRESSURE` instead of `SIGNAL` on the bottom lin
 
 ## API
 
-Currently I exposed `3` api routes, one where you can do a `POST` call to set/change specific key-values under `/control` and two
-mainly to retrieve metrics under `/metrics` and `/prometheus` that last one specifically if you want to use a Prometheus to Scrape the metrics.
+Currently I exposed `4` api routes, one where you can do a `POST` call to set/change specific key-values under `/control`, two
+mainly to retrieve metrics under `/metrics` and `/prometheus` that last one specifically if you want to use a Prometheus to Scrape the metrics,
+and `/logs` to inspect recent runtime logs.
 
 ### examples
 
 POST `/control`
 ```bash
 curl -H "Content-Type: application/json" -X POST -d '{ "targetTemperature":22,"hysteresis":0.5}' http://CONTROLLER_IP/control
+```
+
+GET `/logs`
+```bash
+curl http://CONTROLLER_IP/logs
 ```
 
 GET `/metrics`
