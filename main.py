@@ -68,6 +68,16 @@ async def thermalExtLoop():
         print(f"[{unix_time()}] External thermal Temperature: {controller.poll_external_temperature()}")
         await asyncio.sleep(5)
 
+async def pressureLoop():
+    print(f"[{unix_time()}] entering pressureLoop")
+    while True:
+        try:
+            print(f"[{unix_time()}] Pressure: {controller.update_pressure_reading()}")
+            wdt.feed()
+        except Exception as e:
+            print(f"[{unix_time()}] Pressure loop error: {e}")
+        await asyncio.sleep(5)
+
 async def displayLoop():
     print(f"[{unix_time()}] entering displayLoop")
     while True:
@@ -103,6 +113,7 @@ async def main():
     thermal    = asyncio.create_task(thermalLoop())
     buttons    = asyncio.create_task(buttonLoop())
     thermalExt = asyncio.create_task(thermalExtLoop())
+    pressure   = asyncio.create_task(pressureLoop())
 
     if not debugmode:
         display = asyncio.create_task(displayLoop())

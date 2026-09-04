@@ -11,6 +11,7 @@
     "sclPin": 7,
     "dsPin": 0,
     "sdaPin": 6,
+    "pressurePin": 5,
     "buttons": {
         "up": 4,
         "down": 1

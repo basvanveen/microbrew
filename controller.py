@@ -26,6 +26,7 @@ class MicroBrewery:
         self.yAxis = 0
         self.zAxis = 0
         self.rssi = None
+        self.psi = 0
         self.currentGravity = None
         self.externalTemperature = None
         print(f"[{unix_time()}] Instantiating MicroBrewery: {name}")
@@ -58,17 +59,17 @@ class MicroBrewery:
 
     def update_display(self):
         self.display.fill(0)
-        if self.controlProfile['thermalState'] is not "COOLING":
+        if self.controlProfile['thermalState'] != "COOLING":
           font.Font(self.display).text(f"{self.currentTemperature:.2f}C   {self.controlProfile['thermalState']}", 0, 0, 16)
         else:
           font.Font(self.display).text(f"{self.currentTemperature:.2f}   ", 0, 0, 16)
-        if self.controlProfile['thermalState'] is "COOLING":
+        if self.controlProfile['thermalState'] == "COOLING":
           font.Font(self.display).text(f"         {self.controlProfile['thermalState']}", 0, 16)
 
         self.display.text(f"GRAVITY: {self.currentGravity}", 0, 32)
         self.display.text(f"BATTERY: {self.batteryPercentage}", 0, 40)
         self.display.text(f"TARGET : {self.controlProfile['targetTemperature']}C", 0, 48)
-        self.display.text(f"SIGNAL : {self.rssi}",0, 56)
+        self.display.text(f"PRESSURE:{self.psi:.1f}psi",0, 56)
         self.display.show()
         return "updated"
 
@@ -95,6 +96,14 @@ class MicroBrewery:
         # Possibly add sleep here but already happens outside loop
         self.externalTemperature = self.ds.read_temp(self.ds_sensor[0])
         return self.externalTemperature
+
+    def update_pressure_reading(self):
+        adc = machine.ADC(machine.Pin(self.controlProfile['pressurePin']))
+        adc.atten(machine.ADC.ATTN_11DB)
+        micro_volts = adc.read_uv()
+        volts = micro_volts / 1000000
+        self.psi = ((66 * volts) - 11.55) * 2
+        return self.psi
 
     def doBluetoothScan(self):
           """ Point to handler and start
@@ -162,6 +171,7 @@ class MicroBrewery:
           metrics['zAxis']      = self.zAxis
           metrics['currentGravity']      = self.currentGravity
           metrics['ReceivedSignalStrength']      = self.rssi
+          metrics['pressure']      = self.psi
           
           return metrics
 
@@ -224,6 +234,8 @@ class MicroBrewery:
                 self.controlProfile['targetTemperature'] = target_temp
         elif name   == 'temperatureSensor':
                 self.controlProfile['temperatureSensor'] = value
+        elif name   == 'pressurePin':
+                self.controlProfile['pressurePin'] = int(value)
         elif name == 'maxTemperature':
                 self.controlProfile['maxTemperature'] = float(value)
         elif name == 'minTemperature':
