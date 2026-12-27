@@ -2,6 +2,7 @@
     "temperatureMode": "target", 
     "temperatureUnit": "celsius",
     "temperatureSensor": "raptpill",
+    "displayMode": "dashboard",
     "thermalState": "OFF",
     "maxTemperature": 24,
     "minTemperature": 3,
@@ -17,5 +18,6 @@
         "down": 1
     },
     "heatingPin": 2,
-    "hysteresis": 0.5
+    "hysteresis": 0.5,
+    "staleTemperatureMinutes": 20
 }
