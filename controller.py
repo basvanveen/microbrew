@@ -14,6 +14,7 @@ validTemperatureModes = ['target', 'manual']
 validThermalStates = ["HEATING","COOLING","OFF"]
 validtemperatureUnits = ['celsius','fahrenheit']
 validStates     = ['on','off']
+validTemperatureSensors = ['raptpill', 'external']
 
 class MicroBrewery:
 
@@ -25,12 +26,18 @@ class MicroBrewery:
         self.xAxis = 0
         self.yAxis = 0
         self.zAxis = 0
+        self.tiltAngle = 0
         self.rssi = None
+        self.psi = 0
         self.currentGravity = None
         self.externalTemperature = None
+        self.raptTemperature = None   # Pill's own temperature (Celsius), independent of the active control sensor
         print(f"[{unix_time()}] Instantiating MicroBrewery: {name}")
         with open('settings/profile.json', 'r') as f:
             self.controlProfile = json.load(f)
+            self.controlProfile.setdefault('displayMode', 'default')
+            # Reboot when currentTemperature stays identical this long (0 = off)
+            self.controlProfile.setdefault('staleTemperatureMinutes', 20)
             print(f"[{unix_time()}] {json.dumps(self.controlProfile)}")
         self.ble = bluetooth.BLE()
         print(f"[{unix_time()}] enabling bluetooth")
@@ -56,30 +63,194 @@ class MicroBrewery:
             button_states[button_name] = not pin.value()  # Assuming active low buttons
         return button_states
 
+    def show_splash(self):
+        d = self.display
+        started = time.ticks_ms()
+        while True:
+            elapsed = min(5000, time.ticks_diff(time.ticks_ms(), started))
+            frame = elapsed // 80
+            d.fill(0)
+            d.text('MICROBREW', 28, 5, 1)
+            d.hline(8, 16, 112, 1)
+            d.fill_rect(8, 7, 3, 3, 1)
+            d.fill_rect(117, 7, 3, 3, 1)
+            d.text('STARTING', 56, 31, 1)
+            d.text('...', 76, 43, 1)
+            d.rect(9, 28, 29, 28, 1)
+            d.rect(37, 33, 9, 17, 1)
+            d.rect(38, 36, 5, 11, 1)
+            level = min(22, elapsed * 22 // 3500)
+            surface = 54 - level
+            if level:
+                d.fill_rect(11, surface, 25, level, 1)
+                for bubble in range(6):
+                    bx = 14 + (bubble * 7) % 19
+                    by = 53 - ((frame + bubble * 5) % max(1, level))
+                    if by > surface + 1:
+                        d.pixel(bx, by, 0)
+                        if bubble % 2 == 0 and by < 53:
+                            d.pixel(bx, by + 1, 0)
+                for foam in range(5):
+                    fx = 11 + foam * 5
+                    fy = surface - 2 - ((frame // 3 + foam) % 2)
+                    d.fill_rect(fx, fy, 5, 3, 1)
+            for bubble in range(3):
+                bx = 15 + bubble * 8
+                by = 26 - (frame + bubble * 3) % 8
+                d.pixel(bx, by, 1)
+                d.pixel(bx + 1, by, 1)
+            d.rect(8, 60, 112, 3, 1)
+            d.hline(9, 61, elapsed * 110 // 5000, 1)
+            d.show()
+            if elapsed >= 5000:
+                break
+            # Include drawing and I2C transfer time in the five-second duration.
+            time.sleep_ms(min(60, max(0, 5000 - time.ticks_diff(time.ticks_ms(), started))))
+
     def update_display(self):
+        if self.controlProfile['displayMode'] == 'dashboard':
+            return self.update_dashboard_display()
         self.display.fill(0)
-        if self.controlProfile['thermalState'] is not "COOLING":
+        if self.controlProfile['thermalState'] != "COOLING":
           font.Font(self.display).text(f"{self.currentTemperature:.2f}C   {self.controlProfile['thermalState']}", 0, 0, 16)
         else:
           font.Font(self.display).text(f"{self.currentTemperature:.2f}   ", 0, 0, 16)
-        if self.controlProfile['thermalState'] is "COOLING":
+        if self.controlProfile['thermalState'] == "COOLING":
           font.Font(self.display).text(f"         {self.controlProfile['thermalState']}", 0, 16)
 
         self.display.text(f"GRAVITY: {self.currentGravity}", 0, 32)
         self.display.text(f"BATTERY: {self.batteryPercentage}", 0, 40)
         self.display.text(f"TARGET : {self.controlProfile['targetTemperature']}C", 0, 48)
-        self.display.text(f"SIGNAL : {self.rssi}",0, 56)
+        self.display.text(f"PRESSURE:{self.psi:.1f}psi",0, 56)
         self.display.show()
         return "updated"
 
-    def update_temperature(self):
+    def update_dashboard_display(self):
+        d = self.display
+        profile = self.controlProfile
+        unit = 'F' if profile['temperatureUnit'] == 'fahrenheit' else 'C'
+        temperature = '--' if self.currentTemperature == -1 else '{:.2f}'.format(self.currentTemperature)
+        target = '{:.1f}'.format(profile['targetTemperature'])
+        gravity = '--' if self.currentGravity is None else '{:.3f}'.format(self.currentGravity)
+        pressure = '{:.1f}psi'.format(self.psi)
+        external = '--' if self.externalTemperature is None else '{:.1f}C'.format(self.externalTemperature)
+        battery = '--' if self.batteryPercentage is None else '{:.0f}%'.format(self.batteryPercentage)
+        state = profile['thermalState']
+
+        d.fill(0)
+        # Beer mug beside the primary temperature reading.
+        d.rect(2, 5, 11, 13, 1)
+        d.rect(12, 7, 5, 8, 1)
+        d.fill_rect(4, 9, 7, 7, 1)
+        d.vline(6, 11, 4, 0)
+        d.vline(9, 10, 4, 0)
+        d.fill_rect(2, 3, 11, 3, 1)
+        d.fill_rect(4, 1, 3, 3, 1)
+        d.fill_rect(9, 2, 3, 2, 1)
+        headline = font.Font(d)
+        try:
+            headline.text(temperature + unit, 20, 0, 16)
+            headline.text(state, 22, 48, 16)
+        finally:
+            headline.file16.close()
+
+        d.text('TARGET', 76, 0, 1)
+        d.text(target + unit, 76, 11, 1)
+        d.hline(0, 21, 128, 1)
+        d.text('SG ' + gravity, 0, 25, 1)
+        d.text(pressure, 128 - len(pressure) * 8, 25, 1)
+        d.text('EXT ' + external, 0, 36, 1)
+        d.rect(82, 37, 11, 6, 1)
+        d.vline(93, 39, 2, 1)
+        if self.batteryPercentage is not None:
+            charge = max(0, min(7, round(self.batteryPercentage * 7 / 100)))
+            d.fill_rect(84, 39, charge, 2, 1)
+        d.text(battery, 128 - len(battery) * 8, 36, 1)
+
+        icon = ()
+        if state == 'HEATING':
+            icon = (
+                '......#.....',
+                '.....##.....',
+                '....###.....',
+                '....####....',
+                '..#.#####...',
+                '..#######...',
+                '.#########..',
+                '.####.####..',
+                '####...####.',
+                '###....####.',
+                '###.....###.',
+                '.###...###..',
+                '..#######...',
+                '...#####....',
+            )
+        elif state == 'COOLING':
+            icon = (
+                '......##......',
+                '...#..##..#...',
+                '...##.##.##...',
+                '.#..######..#.',
+                '.##..####..##.',
+                '..##########..',
+                '##############',
+                '##############',
+                '..##########..',
+                '.##..####..##.',
+                '.#..######..#.',
+                '...##.##.##...',
+                '...#..##..#...',
+                '......##......',
+            )
+        else:
+            d.rect(5, 52, 11, 9, 1)
+            d.fill_rect(8, 51, 5, 4, 0)
+            d.vline(10, 50, 7, 1)
+        for y, row in enumerate(icon):
+            for x, pixel in enumerate(row):
+                if pixel == '#':
+                    d.pixel(4 + x, 49 + y, 1)
+
+        d.vline(82, 50, 12, 1)
+        strength = '--' if self.rssi is None else str(self.rssi)
+        d.text(strength, 128 - len(strength) * 8, 53, 1)
+        bars = 0 if self.rssi is None else (3 if self.rssi >= -60 else 2 if self.rssi >= -75 else 1)
+        for bar in range(3):
+            height = 3 + bar * 3
+            if bar < bars:
+                d.fill_rect(86 + bar * 4, 62 - height, 2, height, 1)
+            else:
+                d.hline(86 + bar * 4, 61, 2, 1)
+        # Invert the status strip for a prominent, high-contrast banner.
+        for y in range(48, 64):
+            for x in range(128):
+                d.pixel(x, y, 1 - d.pixel(x, y))
+        d.show()
+        return "updated"
+
+    def uses_external_sensor(self):
+        return self.controlProfile.get('temperatureSensor') == 'external'
+
+    def get_control_temperature(self):
+        """Temperature used for heating/cooling. currentTemperature always holds the
+        reading of the selected sensor (Pill or external). None = no reading yet."""
         if self.currentTemperature == -1:
-             return "None received"
-        if self.currentTemperature < self.controlProfile['targetTemperature'] - self.controlProfile['hysteresis']:
+            return None
+        return self.currentTemperature
+
+    def update_temperature(self):
+        temperature = self.get_control_temperature()
+        if temperature is None:
+            # No reading from the selected sensor: make sure nothing keeps heating or cooling
+            self.controlProfile['thermalState'] = "OFF"
+            machine.Pin(self.controlProfile['heatingPin'], machine.Pin.OUT).value(1)
+            machine.Pin(self.controlProfile['coolingPin'], machine.Pin.OUT).value(1)
+            return "None received"
+        if temperature < self.controlProfile['targetTemperature'] - self.controlProfile['hysteresis']:
             self.controlProfile['thermalState'] = "HEATING"
             machine.Pin(self.controlProfile['coolingPin'], machine.Pin.OUT).value(1)
             machine.Pin(self.controlProfile['heatingPin'], machine.Pin.OUT).value(0)
-        elif self.currentTemperature > self.controlProfile['targetTemperature'] + self.controlProfile['hysteresis']:
+        elif temperature > self.controlProfile['targetTemperature'] + self.controlProfile['hysteresis']:
             self.controlProfile['thermalState'] = "COOLING"
             machine.Pin(self.controlProfile['heatingPin'], machine.Pin.OUT).value(1)
             machine.Pin(self.controlProfile['coolingPin'], machine.Pin.OUT).value(0)
@@ -91,10 +262,32 @@ class MicroBrewery:
         return self.controlProfile['thermalState']
 
     def poll_external_temperature(self):
-        self.ds.convert_temp()
-        # Possibly add sleep here but already happens outside loop
-        self.externalTemperature = self.ds.read_temp(self.ds_sensor[0])
+        try:
+            self.ds.convert_temp()
+            # Possibly add sleep here but already happens outside loop
+            self.externalTemperature = self.ds.read_temp(self.ds_sensor[0])
+        except Exception as e:
+            # CRC error or disconnected sensor: drop the reading so it isn't used for control
+            print(f"[{unix_time()}] External sensor read error: {e}")
+            self.externalTemperature = None
+        if self.uses_external_sensor():
+            if self.externalTemperature is None:
+                self.currentTemperature = -1
+            elif self.controlProfile['temperatureUnit'] == 'fahrenheit':
+                # DS18B20 always reports Celsius
+                self.currentTemperature = self.externalTemperature * 9/5 + 32
+            else:
+                self.currentTemperature = self.externalTemperature
         return self.externalTemperature
+
+    def update_pressure_reading(self):
+        adc = machine.ADC(machine.Pin(self.controlProfile['pressurePin']))
+        adc.atten(machine.ADC.ATTN_11DB)
+        micro_volts = adc.read_uv()
+        volts = micro_volts / 1000000
+        # Two-point calibration at 3.3 V with divider: old 16/48.6 PSI -> actual 16/39 PSI.
+        self.psi = 95.95092 * volts - 11.58589
+        return self.psi
 
     def doBluetoothScan(self):
           """ Point to handler and start
@@ -129,25 +322,69 @@ class MicroBrewery:
             and parse the data. See rapt repo for more details:
             https://gitlab.com/rapt.io/public/-/wikis/Pill-Hydrometer-Bluetooth-Transmissions
         """
-        _, _, _, rssi, adv_data = data # fetch data and received signal strength ignore the rest
-        if "RAPT" in bytearray(adv_data):
-            try:
-                pilldata = unpack(">BfHfhhhH",bytearray(adv_data)[11:])
-                if(self.controlProfile['temperatureUnit'] == "celsius"):
-                    # Kelvin to Celsius
-                    self.currentTemperature    = (pilldata[2] / 128) - 273.15
-                else:
-                    # Kelvin Fahrenheit
-                    self.currentTemperature    = ((pilldata[2] / 128) - 273.15) * 9/5 +32
-                self.batteryPercentage     = pilldata[7] / 256
-                self.zAxis                 = pilldata[6] / 16
-                self.yAxis                 = pilldata[5] / 16
-                self.xAxis                 = pilldata[4] / 16
-                self.currentGravity        = round(pilldata[3]/1000,5)
-                self.rssi                  = rssi
-            except ValueError as e:
-                # Quick "fix", we sometimes get "buffer too small" we can ignore this
-                print(f"[{unix_time()}] Error unpacking data: {e}")
+        _, _, _, rssi, adv_data = data # fetch data + RSSI, ignore the rest
+        buf = bytes(adv_data)
+        i = buf.find(b"RAPT")
+        if i < 0:
+            return
+        # Advertisement payload begins at "PT"; payload[2] is the packet type/version.
+        # The Pill broadcasts more than one layout. Since a firmware update it mainly sends
+        # a NEW integer layout (type 0xB7); older firmware used a float layout (version
+        # 0x01/0x02). Parsing the wrong layout caused the -270C / 0% / -bignumber readings.
+        # Detect the type, parse accordingly, then sanity-check before using anything.
+        payload = buf[i + 2:]
+        if len(payload) < 18:
+            return
+        ptype = payload[2]
+
+        gravity = temp_c = battery = tilt = None
+        try:
+            if ptype == 0xB7:
+                # New layout (verified against live data + RAPT app):
+                #   [10:12] gravity x10000, [12:14] tilt x100,
+                #   [14:16] temperature(C) x100, [16:18] battery(%) x100
+                gravity = unpack(">H", payload[10:12])[0] / 10000
+                tilt    = unpack(">H", payload[12:14])[0] / 100
+                temp_c  = unpack(">H", payload[14:16])[0] / 100
+                battery = unpack(">H", payload[16:18])[0] / 100
+            elif ptype in (0x01, 0x02):
+                # Legacy float layout (as parsed before the update)
+                pd = unpack(">BfHfhhhH", buf[11:11 + 19])
+                temp_c  = (pd[2] / 128) - 273.15
+                gravity = round(pd[3] / 1000, 5)
+                battery = pd[7] / 256
+                self.xAxis = pd[4] / 16
+                self.yAxis = pd[5] / 16
+                self.zAxis = pd[6] / 16
+            else:
+                return  # version/hardware beacon or unknown layout -> ignore
+        except (ValueError, IndexError) as e:
+            # short buffer or malformed packet: ignore this advertisement
+            print(f"[{unix_time()}] Error unpacking data: {e}")
+            return
+
+        # Sanity guard: never let a mis-parse reach the display or fermentation control.
+        if gravity is None or not (0.90 <= gravity <= 1.20):
+            return
+        if battery is None or not (0 <= battery <= 100):
+            return
+        if temp_c is None or not (-5 <= temp_c <= 60):
+            return
+
+        # Always expose the Pill's own temperature (Celsius), regardless of which sensor
+        # is driving control. currentTemperature below reflects the active control sensor.
+        self.raptTemperature = temp_c
+        # With the external sensor selected, currentTemperature comes from the DS18B20
+        if not self.uses_external_sensor():
+            if self.controlProfile['temperatureUnit'] == "celsius":
+                self.currentTemperature = temp_c
+            else:
+                self.currentTemperature = temp_c * 9 / 5 + 32
+        self.currentGravity    = round(gravity, 5)
+        self.batteryPercentage = battery
+        if tilt is not None:
+            self.tiltAngle = tilt
+        self.rssi = rssi
 
     def getTime(self):
         return f"{(time.localtime()[3]+self.offset)%24:02d}:{time.localtime()[4]:02d}"
@@ -156,12 +393,14 @@ class MicroBrewery:
           metrics = self.controlProfile.copy()
           metrics['currentTemperature']      = self.currentTemperature
           metrics['batteryPercentage']       = self.batteryPercentage
-          metrics['externalTemperature']     = self.externalTemperature  
+          metrics['externalTemperature']     = self.externalTemperature
+          metrics['raptTemperature']         = self.raptTemperature
           metrics['xAxis']      = self.xAxis
           metrics['yAxis']      = self.yAxis
           metrics['zAxis']      = self.zAxis
           metrics['currentGravity']      = self.currentGravity
           metrics['ReceivedSignalStrength']      = self.rssi
+          metrics['pressure']      = self.psi
           
           return metrics
 
@@ -212,6 +451,10 @@ class MicroBrewery:
         elif name   == 'temperatureUnit':
                 if value in validtemperatureUnits:
                     self.controlProfile['temperatureUnit'] = value
+        elif name   == 'displayMode':
+                if value not in ('default', 'dashboard'):
+                    return self.controlProfile
+                self.controlProfile['displayMode'] = value
         elif name   == 'hysteresis':
                 self.controlProfile['hysteresis'] = float(value)
         elif name   == 'targetTemperature':
@@ -223,11 +466,20 @@ class MicroBrewery:
                     target_temp = self.controlProfile['minTemperature']
                 self.controlProfile['targetTemperature'] = target_temp
         elif name   == 'temperatureSensor':
+                if value not in validTemperatureSensors:
+                    return self.controlProfile
+                if value != self.controlProfile.get('temperatureSensor'):
+                    # Drop the old sensor's reading; the new one fills it in on its next update
+                    self.currentTemperature = -1
                 self.controlProfile['temperatureSensor'] = value
+        elif name   == 'pressurePin':
+                self.controlProfile['pressurePin'] = int(value)
         elif name == 'maxTemperature':
                 self.controlProfile['maxTemperature'] = float(value)
         elif name == 'minTemperature':
                 self.controlProfile['minTemperature'] = float(value)
+        elif name == 'staleTemperatureMinutes':
+                self.controlProfile['staleTemperatureMinutes'] = max(0.0, float(value))
         else:
             return f"{{'message': '{name} unknown parameter'"
         
